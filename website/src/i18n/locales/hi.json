@@ -5166,6 +5166,12 @@
     "viewPr": "पुल रिक्वेस्ट"
   },
   "components": {
+    "pendingDecisionCard": {
+      "asked_ago": "{{time}} पूछा गया",
+      "dismiss": "खारिज करें",
+      "dismiss_failed": "इस निर्णय को खारिज नहीं किया जा सका। फिर से प्रयास करें।",
+      "waiting_on_you": "आपकी प्रतीक्षा में"
+    },
     "voicePlaybackNotice": {
       "failed": "“{{speak}}” नहीं चल सका। टेक्स्ट-टू-स्पीच सेटिंग जाँचें और फिर कोशिश करें।",
       "blocked": "ब्राउज़र ने ऑडियो का स्वतः चलना रोक दिया। पूरे हो चुके जवाब के नीचे “{{moreActions}}” खोलें और “{{speak}}” चुनें।",
@@ -10084,6 +10090,7 @@
       "new_chat": "नई चैट",
       "new_chat_in_folder": "फ़ोल्डर में नई चैट",
       "new_chat_on_crew": "Crew पर नई चैट",
+      "pending_your_response": "आपके उत्तर की प्रतीक्षा में",
       "runs_on_crew": "{{name}} पर चलता है — एक कनेक्टेड Crew, इस मशीन पर नहीं",
       "new_chat_in_name": "{{name}} में नई चैट",
       "new_chat_session": "नया चैट सत्र",
