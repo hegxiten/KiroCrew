@@ -505,6 +505,66 @@ class TestBuildGuards2:
             wheel_engine.build_shadow_venv(tmp_path / "w.whl", target)
 
 
+class TestBuildUmask:
+    @pytest.mark.parametrize(
+        "inherited, expected",
+        [(0o002, 0o022), (0o022, 0o022), (0o000, 0o022), (0o077, 0o077), (0o027, 0o027)],
+    )
+    def test_only_adds_write_mask_bits(self, inherited: int, expected: int) -> None:
+        """It ORs 0o022 in -- masking group/other write -- and never loosens a
+        stricter caller umask."""
+        saved = os.umask(inherited)
+        try:
+            wheel_engine._tighten_build_umask()
+            # Reading the umask requires setting it; capture then restore.
+            got = os.umask(inherited)
+            assert got == expected
+        finally:
+            os.umask(saved)
+
+    def test_build_runs_children_under_the_umask_hook(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Both _run children and the best-effort pip upgrade get the write-masking
+        preexec, so the tree is born non-group-writable rather than chmod'd after."""
+        seen: list[object] = []
+
+        def fake_run(argv, timeout, step, cwd=None, preexec_fn=None):  # type: ignore[no-untyped-def]
+            seen.append(preexec_fn)
+
+        def fake_subprocess_run(*a: object, **k: object):  # type: ignore[no-untyped-def]
+            seen.append(k.get("preexec_fn"))
+
+        monkeypatch.setattr(wheel_engine, "_run", fake_run)
+        monkeypatch.setattr(wheel_engine.subprocess, "run", fake_subprocess_run)
+        monkeypatch.setattr(wheel_engine, "IS_POSIX", True)
+
+        wheel_engine.build_shadow_venv(tmp_path / "w.whl", tmp_path / "crew-venv-1.0.0")
+
+        assert seen == [wheel_engine._tighten_build_umask] * 3
+
+    def test_real_venv_is_born_non_group_writable_under_permissive_umask(
+        self, tmp_path: Path
+    ) -> None:
+        """End-to-end: a real venv built through the hook under a umask-002 shell
+        has no group/world-writable component, so the AppArmor profile can attach."""
+        target = tmp_path / "v"
+        saved = os.umask(0o002)
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "venv", str(target)],
+                check=True,
+                capture_output=True,
+                preexec_fn=wheel_engine._tighten_build_umask,
+            )
+        finally:
+            os.umask(saved)
+        for path in (target, target / "bin", *(target / "bin").iterdir()):
+            if path.is_symlink():
+                continue
+            assert not path.stat().st_mode & 0o022, path
+
+
 class TestManifestFetchOrchestration:
     def test_fetch_verified_manifest_wires_fetch_parse_verify(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -988,7 +1048,9 @@ class TestShadowBuildGuards:
         (tree / wheel_engine._SHADOW_SENTINEL).write_text("")
         calls: list[str] = []
         monkeypatch.setattr(
-            wheel_engine, "_run", lambda argv, timeout, step, cwd=None: calls.append(step)
+            wheel_engine,
+            "_run",
+            lambda argv, timeout, step, cwd=None, preexec_fn=None: calls.append(step),
         )
         monkeypatch.setattr(
             wheel_engine.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 0})()

@@ -640,9 +640,17 @@ def download_verified_wheel(payload: dict[str, str], dest_dir: Path) -> Path:
 # ── Shadow build, verification, promotion ───────────────────────────────────
 
 
-def _run(argv: list[str], timeout: float, step: str, cwd: str | None = None) -> None:
+def _run(
+    argv: list[str],
+    timeout: float,
+    step: str,
+    cwd: str | None = None,
+    preexec_fn: Callable[[], None] | None = None,
+) -> None:
     try:
-        proc = subprocess.run(argv, capture_output=True, timeout=timeout, cwd=cwd)
+        proc = subprocess.run(
+            argv, capture_output=True, timeout=timeout, cwd=cwd, preexec_fn=preexec_fn
+        )
     except subprocess.TimeoutExpired as exc:
         raise WheelUpdateError(f"{step} timed out after {timeout:.0f}s") from exc
     except OSError as exc:
@@ -652,6 +660,32 @@ def _run(argv: list[str], timeout: float, step: str, cwd: str | None = None) -> 
         raise WheelUpdateError(
             f"{step} exited {proc.returncode}" + (f": {detail[-2000:]}" if detail else "")
         )
+
+
+def _tighten_build_umask() -> None:
+    """Child-side hook: mask group/other WRITE before venv/pip create files.
+
+    The managed venv is about to be handed an AppArmor unprivileged-userns grant:
+    ``kirocrew service install`` attaches the profile to ``bin/kirocrew``, and that
+    attachment is REFUSED when the launcher — or any ancestor directory — is group-
+    or world-writable, because another local user could plant a different
+    executable at the same path and inherit the grant (see ``service/apparmor.py``'s
+    ``_substitutable_by_others``). ``python -m venv`` and pip create ``bin/`` and its
+    scripts under the process umask, so on a permissive-umask host (``002``, common
+    on shared dev boxes) the tree would be born ``0775`` and the profile install
+    refuses — recurring on every update, since each update builds a fresh tree.
+
+    This runs in the forked child (a ``subprocess`` ``preexec_fn``), so it never
+    touches the long-lived gateway process's own umask. Making the tree
+    non-group-writable at BIRTH — rather than with a post-build ``chmod`` — leaves
+    no window in which a same-group user could modify the freshly written tree
+    before it is tightened and then blessed by the profile. ``os.umask`` returns the
+    inherited value, which we OR with ``0o022`` and set: only the write-mask bits
+    are added, so a stricter caller umask (``0o077``) is preserved, never loosened.
+    POSIX-only, which is the only place this engine runs (see
+    :func:`running_from_managed_venv`).
+    """
+    os.umask(os.umask(0o022) | 0o022)
 
 
 #: Ownership sentinel: written into a shadow directory the moment this engine
@@ -749,11 +783,16 @@ def build_shadow_venv(wheel_path: Path, shadow_dir: Path, stable_link: Path | No
         )
     except OSError as exc:
         raise WheelUpdateError(f"could not claim the shadow directory: {exc}") from exc
+    # Every child that writes into the tree runs under a write-masking umask, so
+    # bin/kirocrew and its dirs are born non-group-writable (see
+    # _tighten_build_umask). POSIX-only, matching this engine's own reach.
+    build_umask = _tighten_build_umask if IS_POSIX else None
     _run(
         [sys.executable, "-m", "venv", str(shadow_dir)],
         _VENV_CREATE_TIMEOUT_SECS,
         "venv creation",
         cwd=str(shadow_dir.parent),
+        preexec_fn=build_umask,
     )
     shadow_python = shadow_dir / "bin" / "python3"
     try:
@@ -764,6 +803,7 @@ def build_shadow_venv(wheel_path: Path, shadow_dir: Path, stable_link: Path | No
             capture_output=True,
             timeout=_VENV_CREATE_TIMEOUT_SECS,
             cwd=str(shadow_dir),
+            preexec_fn=build_umask,
         )
     except (OSError, subprocess.SubprocessError):
         pass
@@ -772,6 +812,7 @@ def build_shadow_venv(wheel_path: Path, shadow_dir: Path, stable_link: Path | No
         _PIP_INSTALL_TIMEOUT_SECS,
         "pip install into the shadow venv",
         cwd=str(shadow_dir),
+        preexec_fn=build_umask,
     )
 
 
